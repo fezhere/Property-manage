@@ -1,0 +1,75 @@
+name: Unzip & Build Manager by Opulent APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Auto-Unzip Uploaded Archive (if ZIP was uploaded)
+        run: |
+          ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Found archive: $ZIP_FILE — extracting..."
+            unzip -o "$ZIP_FILE" -d temp_extract
+            if [ -d "temp_extract/manager-by-opulent" ]; then
+              cp -rf temp_extract/manager-by-opulent/* .
+              cp -rf temp_extract/manager-by-opulent/.github . 2>/dev/null || true
+            else
+              cp -rf temp_extract/* .
+            fi
+            rm -rf temp_extract "$ZIP_FILE"
+            echo "Extraction complete."
+          else
+            echo "No ZIP archive found at root; proceeding with existing repository files."
+          fi
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Java JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Capacitor Dependencies & Initialize Android Project
+        run: |
+          npm install
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Configure Android Permissions & Network Security
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
+            sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET" \/>\n    <application/' "$MANIFEST"
+          fi
+          sed -i 's/<application/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
+
+      - name: Grant Execute Permission & Build Debug APK
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleDebug
+
+      - name: Upload Manager by Opulent APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Manager-by-Opulent-Debug-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
