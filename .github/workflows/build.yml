@@ -9,43 +9,57 @@ jobs:
   build-android-apk:
     runs-on: ubuntu-latest
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Auto-Unzip Uploaded Archive (if ZIP was uploaded)
+      - name: Auto-Unzip Uploaded Archive (if present)
         run: |
-          ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
-          if [ -n "$ZIP_FILE" ]; then
-            echo "Found archive: $ZIP_FILE — extracting..."
+          shopt -s nullglob
+          zips=( *.zip )
+          if [ ${#zips[@]} -gt 0 ]; then
+            ZIP_FILE="${zips[0]}"
+            echo "Extracting $ZIP_FILE..."
+            mkdir -p temp_extract
             unzip -o "$ZIP_FILE" -d temp_extract
             if [ -d "temp_extract/manager-by-opulent" ]; then
-              cp -rf temp_extract/manager-by-opulent/* .
-              cp -rf temp_extract/manager-by-opulent/.github . 2>/dev/null || true
+              cp -rn temp_extract/manager-by-opulent/* . 2>/dev/null || cp -rf temp_extract/manager-by-opulent/* .
+              cp -rf temp_extract/manager-by-opulent/.github/* .github/ 2>/dev/null || true
             else
-              cp -rf temp_extract/* .
+              cp -rn temp_extract/* . 2>/dev/null || cp -rf temp_extract/* .
             fi
             rm -rf temp_extract "$ZIP_FILE"
-            echo "Extraction complete."
+            echo "Archive extracted."
           else
-            echo "No ZIP archive found at root; proceeding with existing repository files."
+            echo "No ZIP archive at repo root; using existing files."
           fi
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Set up Java JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK Licenses
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name "sdkmanager" -type f 2>/dev/null | head -n 1)
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+          fi
 
-      - name: Install Capacitor Dependencies & Initialize Android Project
+      - name: Install Capacitor & Sync Android Project
         run: |
           npm install
           if [ ! -d "android" ]; then
@@ -53,21 +67,25 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Configure Android Permissions & Network Security
+      - name: Ensure Internet & Cleartext Permissions in AndroidManifest
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
-            sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET" \/>\n    <application/' "$MANIFEST"
+          if [ -f "$MANIFEST" ]; then
+            if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
+              sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET" \/>\n    <application/' "$MANIFEST"
+            fi
+            if ! grep -q "android:usesCleartextTraffic" "$MANIFEST"; then
+              sed -i 's/<application/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
+            fi
           fi
-          sed -i 's/<application/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
 
-      - name: Grant Execute Permission & Build Debug APK
+      - name: Build Debug APK
         run: |
           chmod +x android/gradlew
           cd android
           ./gradlew assembleDebug
 
-      - name: Upload Manager by Opulent APK Artifact
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Manager-by-Opulent-Debug-APK
